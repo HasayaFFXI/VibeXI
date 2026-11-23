@@ -3,7 +3,8 @@
 -- Watches incoming action packets, resolves the ids in them against the
 -- client's own entity table, and appends one JSON line per (action, target) to
 -- a local file -- plus one per death the battle messages announce, of a
--- monster we killed or of one of ours. That file is the only output.
+-- monster we killed or of one of ours. That file is the only output, apart
+-- from the local chat-log reply to `/vibexi newlog`, which starts a new file.
 --
 -- Horizon Approved Addon -- ticket addon-0032, approved by Aerec 2026-09-04.
 -- Approval covers this addon as described below: read-only, no outgoing
@@ -53,8 +54,8 @@ local S = {
     seq          = 0,       -- ordering among lines that share one millisecond
     seq_at       = 0,
     owner        = nil,     -- our character name, for the filename
-    loaded_at    = 0,       -- now_ms() when the addon loaded, for the meta line
-    meta_written = false,   -- this load's file has its meta line
+    loaded_at    = 0,       -- now_ms() when the addon loaded, or the log rolled: the meta line's t
+    meta_written = false,   -- the current file has its meta line
     dropped      = 0,       -- packets that failed to decode
     dupes        = 0,
 }
@@ -829,16 +830,16 @@ end
 
 -- ---------------------------------------------------------------- events
 
---- Open this load's file, once the character is known, and see that its first
---- line is the meta line. The load event and packet_in's lazy open both come
---- through here.
+--- Open the current file, once the character is known, and see that its first
+--- line is the meta line. The load event, packet_in's lazy open and
+--- `/vibexi newlog` all come through here.
 ---
 --- ONE META LINE PER FILE, not one per open: a reopen after a failed write
 --- appends to the same file, which already has its line. A meta line that
 --- fails to write closes the handle like any other, so the next open tries it
 --- again before any event can go in ahead of it. Its `t` is when the addon
---- loaded, not when the file opened -- loaded at character select, the file
---- opens only on the first packet after login.
+--- loaded (or the log rolled), not when the file opened -- loaded at character
+--- select, the file opens only on the first packet after login.
 local function open_file()
     S.owner = Entity.me() or S.owner
     if not S.owner or not Emit.open(S.owner) then return end
@@ -860,6 +861,65 @@ end)
 
 ashita.events.register('unload', 'vibexi_unload', function()
     Emit.close()
+end)
+
+-- ---------------------------------------------------------------- commands
+
+--- Chat-log feedback. Local only: print writes to this client's chat log and
+--- sends nothing to the server.
+local function say(msg)
+    print('[VibeXI] ' .. msg)
+end
+
+--- The last part of a backslash path, for a chat line that fits.
+local function file_name(path)
+    return string.match(path or '', '[^\\]+$') or path
+end
+
+--- `/vibexi newlog`: close the current file and start a new one. The new file
+--- is a whole file in its own right -- its own meta line, and a job line for
+--- every party member again on the next action -- so it reads the same as one
+--- started by loading the addon.
+local function new_log()
+    local old = Emit.path
+    Emit.rotate()
+    Entity.forget_jobs()
+    S.loaded_at    = now_ms()
+    S.meta_written = false
+    open_file()
+    Emit.flush()
+
+    if Emit.is_open() then
+        say('New log: ' .. file_name(Emit.path)
+            .. (old and (' (closed ' .. file_name(old) .. ')') or ''))
+    elseif not S.owner then
+        -- At character select: packet_in opens it once the character is known.
+        say('New log starts when you log in.')
+    else
+        say('Could not open a new log file.')
+    end
+end
+
+local function on_command(e)
+    local words = {}
+    for w in string.gmatch(string.lower(e.command or ''), '%S+') do
+        words[#words + 1] = w
+    end
+    if words[1] ~= '/vibexi' then return end
+
+    -- Ours: keep the client from handling it as an unknown command.
+    e.blocked = true
+
+    if words[2] == 'newlog' then
+        new_log()
+    else
+        say('Commands: /vibexi newlog -- close the current log and start a new one.')
+    end
+end
+
+ashita.events.register('command', 'vibexi_command', function(e)
+    -- Runs on the game's thread like packet_in, so it must never throw.
+    pcall(on_command, e)
 end)
 
 --- Everything packet_in does, as a named function so the callback can pcall it
@@ -916,7 +976,7 @@ local function on_packet_in(p)
 
     -- Lazily (re)open: the character is not known at load time when the
     -- addon is loaded from the character select screen, and a failed write
-    -- drops the handle. Either way it is this load's one file.
+    -- drops the handle. Either way it is the current file, not a new one.
     if not Emit.is_open() then
         open_file()
         if not Emit.is_open() then return end

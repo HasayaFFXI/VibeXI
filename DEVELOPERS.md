@@ -10,9 +10,13 @@ For installing the addon and its settings, see the [README](README.md).
 
 - [JSON Lines](https://jsonlines.org/): one JSON object per line, `\n` line
   endings.
-- One file per load of the addon, named `<Character>-<YYYYMMDDHHMMSS>.jsonl`
-  (local time) in the `EventDir` folder (see
-  [Settings](README.md#settings-vibexiini)).
+- One file per load of the addon, and one more per `/vibexi newlog`, named
+  `<Character>-<YYYYMMDDHHMMSS>.jsonl` (local time) in the `EventDir` folder
+  (see [Settings](README.md#settings-vibexiini)). A name already taken, from
+  two files in one second, gets `-2`, `-3` and so on before `.jsonl`.
+- Every file, rolled or not, starts with its own `meta` line and repeats a
+  `job` line for each party member, so each one stands on its own. A reader
+  tailing a file should switch to a newer one when it appears in the folder.
 - The file only grows. Lines are flushed as soon as each packet is processed,
   so you can tail the file live. While the game is running, the last line may be incomplete:
   only parse lines that end in a newline.

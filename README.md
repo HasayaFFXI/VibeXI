@@ -62,6 +62,15 @@ time it loaded:
 For example, `C:\Users\you\AppData\Local\VibeXI\events\Hasaya-20261015193000.jsonl`.
 To use a different folder, set `EventDir` (below).
 
+To start a new file without reloading the addon, type:
+
+```
+/vibexi newlog
+```
+
+The current file is closed as it is, and the new one is named the same way.
+The chat log shows the new file's name.
+
 ## Settings: `vibexi.ini`
 
 `vibexi.ini` lives in `<Ashita folder>\config\addons\VibeXI\`, apart from the

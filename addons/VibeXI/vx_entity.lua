@@ -235,6 +235,14 @@ function M.party_changed()
     M.party_dirty = true
 end
 
+--- Forget every job seen, and re-read the party on the next action, so a new
+--- file gets a job line for each member again. A job line is written only when
+--- the job changes, and a new file has seen none of them.
+function M.forget_jobs()
+    M.jobs = {}
+    M.party_dirty = true
+end
+
 --- Refresh the party/alliance name set. Cheap enough to call per action, but
 --- TTL-gated because it walks 18 slots and touches the entity table for each.
 ---
