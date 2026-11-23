@@ -65,7 +65,7 @@ To use a different folder, set `EventDir` (below).
 To start a new file without reloading the addon, type:
 
 ```
-/vibexi newlog
+/vibexi restart
 ```
 
 The current file is closed as it is, and the new one is named the same way.

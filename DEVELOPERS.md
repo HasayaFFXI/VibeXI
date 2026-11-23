@@ -10,7 +10,7 @@ For installing the addon and its settings, see the [README](README.md).
 
 - [JSON Lines](https://jsonlines.org/): one JSON object per line, `\n` line
   endings.
-- One file per load of the addon, and one more per `/vibexi newlog`, named
+- One file per load of the addon, and one more per `/vibexi restart`, named
   `<Character>-<YYYYMMDDHHMMSS>.jsonl` (local time) in the `EventDir` folder
   (see [Settings](README.md#settings-vibexiini)). A name already taken, from
   two files in one second, gets `-2`, `-3` and so on before `.jsonl`.

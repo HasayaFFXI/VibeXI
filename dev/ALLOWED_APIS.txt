@@ -56,7 +56,7 @@ event:packet_in
 event:load
 event:unload
 
-# The text of a command typed in this client, for `/vibexi newlog`. Read-only
+# The text of a command typed in this client, for `/vibexi restart`. Read-only
 # except for `e.blocked`, which stops the CLIENT handling our own command; it
 # cannot send anything. The reply goes out through Lua's print, which Ashita
 # writes to this client's chat log only. (print is a bare global the checker

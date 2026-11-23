@@ -4,7 +4,7 @@
 -- client's own entity table, and appends one JSON line per (action, target) to
 -- a local file -- plus one per death the battle messages announce, of a
 -- monster we killed or of one of ours. That file is the only output, apart
--- from the local chat-log reply to `/vibexi newlog`, which starts a new file.
+-- from the local chat-log reply to `/vibexi restart`, which starts a new file.
 --
 -- Horizon Approved Addon -- ticket addon-0032, approved by Aerec 2026-09-04.
 -- Approval covers this addon as described below: read-only, no outgoing
@@ -832,7 +832,7 @@ end
 
 --- Open the current file, once the character is known, and see that its first
 --- line is the meta line. The load event, packet_in's lazy open and
---- `/vibexi newlog` all come through here.
+--- `/vibexi restart` all come through here.
 ---
 --- ONE META LINE PER FILE, not one per open: a reopen after a failed write
 --- appends to the same file, which already has its line. A meta line that
@@ -876,7 +876,7 @@ local function file_name(path)
     return string.match(path or '', '[^\\]+$') or path
 end
 
---- `/vibexi newlog`: close the current file and start a new one. The new file
+--- `/vibexi restart`: close the current file and start a new one. The new file
 --- is a whole file in its own right -- its own meta line, and a job line for
 --- every party member again on the next action -- so it reads the same as one
 --- started by loading the addon.
@@ -910,10 +910,10 @@ local function on_command(e)
     -- Ours: keep the client from handling it as an unknown command.
     e.blocked = true
 
-    if words[2] == 'newlog' then
+    if words[2] == 'restart' then
         new_log()
     else
-        say('Commands: /vibexi newlog -- close the current log and start a new one.')
+        say('Commands: /vibexi restart -- close the current log and start a new one.')
     end
 end
 

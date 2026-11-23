@@ -8,7 +8,7 @@
 --
 --   %LOCALAPPDATA%\VibeXI\events\<Character>-<YYYYMMDDHHMMSS>.jsonl
 --
---   One file per load of the addon, plus one per `/vibexi newlog`: the stamp is
+--   One file per load of the addon, plus one per `/vibexi restart`: the stamp is
 --   the local date and time the file was named. A name already on disk -- two
 --   rolls inside one second -- gets -2, -3 ... before the extension.
 --
