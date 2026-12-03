@@ -3,7 +3,8 @@
 -- Watches incoming action packets, resolves the ids in them against the
 -- client's own entity table, and appends one JSON line per (action, target) to
 -- a local file -- plus one per death the battle messages announce, of a
--- monster we killed or of one of ours. That file is the only output.
+-- monster we killed or of one of ours. That file is the only output, apart
+-- from the local chat-log reply to `/vibexi restart`, which starts a new file.
 --
 -- Horizon Approved Addon -- ticket addon-0032, approved by Aerec 2026-09-04.
 -- Approval covers this addon as described below: read-only, no outgoing
@@ -36,7 +37,6 @@ local E        = require('vx_enums')
 local Action   = require('vx_action')
 local Entity   = require('vx_entity')
 local Emit     = require('vx_emit')
-local WS_NAMES = require('vx_ws_names')
 local Config   = require('vx_config')
 
 -- Horizon=1 in vibexi.ini, which is also what a missing file or line means.
@@ -44,21 +44,78 @@ local HORIZON = Config.horizon
 
 addon.name    = 'VibeXI'
 addon.author  = 'HasayaFFXI'
-addon.version = '1.3.0'
+addon.version = '2.0.0'
 
 
 -- ---------------------------------------------------------------- state
 
 local S = {
     use          = 0,       -- monotonic id shared by every row of one action
-    seq          = 0,       -- ordering within a single wall-clock second
+    seq          = 0,       -- ordering among lines that share one millisecond
     seq_at       = 0,
     owner        = nil,     -- our character name, for the filename
-    loaded_at    = 0,       -- os.time() when the addon loaded, for the meta line
-    meta_written = false,   -- this load's file has its meta line
+    loaded_at    = 0,       -- now_ms() when the addon loaded, or the log rolled: the meta line's t
+    meta_written = false,   -- the current file has its meta line
     dropped      = 0,       -- packets that failed to decode
     dupes        = 0,
 }
+
+-- ---------------------------------------------------------------- clock
+
+--- Whole-number division, for the non-negative numbers below.
+local function idiv(a, b)
+    return (a - a % b) / b
+end
+
+--- Read the PC clock as Unix time in whole MILLISECONDS, UTC. May throw;
+--- now_ms below is the only caller and checks it once before trusting it.
+---
+--- No packet carries a timestamp of its own -- a sub-packet header is an id, a
+--- size and a sync counter -- so when the packet reached us is the only time
+--- there is, and this is the clock that says so.
+---
+--- GetSystemTime, through Ashita, rather than os.time: the same wall clock
+--- with the millisecond added. ONE call gives the second and the millisecond
+--- together; os.time plus a separate millisecond read could pair a second
+--- with the millisecond of the next one. Its fields are UTC, so they are
+--- turned into a day count by hand (Howard Hinnant's days_from_civil, with
+--- March as month one so the leap day falls last) rather than by
+--- os.time{...}, which would read them as local time.
+local function systemtime_ms()
+    local st = ashita.time.get_systemtime()
+    local y, m = st.year, st.month
+    if m <= 2 then y = y - 1 end
+    local era  = idiv(y, 400)
+    local yoe  = y - era * 400
+    local doy  = idiv(153 * ((m + 9) % 12) + 2, 5) + st.day - 1
+    local doe  = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    local days = era * 146097 + doe - 719468
+    return ((days * 24 + st.hour) * 60 + st.minute) * 60000
+         + st.second * 1000 + st.ms
+end
+
+local clock_ok = nil    -- nil until the first read; then whether systemtime_ms works
+
+--- Unix time in whole milliseconds: the `t` of every line.
+---
+--- The first call tries systemtime_ms once and keeps it only if it ran and
+--- agrees with os.time to within two seconds. Anything else -- the call
+--- missing in some Ashita build, a field named differently -- would otherwise
+--- throw inside every packet and drop every line, so it falls back to
+--- os.time's whole second, in milliseconds, for the rest of the load.
+---
+--- The millisecond is only as fine as the Windows timer tick: 1 ms when the
+--- game has raised the timer resolution, up to 15.6 ms when it has not. Every
+--- line of one packet shares one reading.
+local function now_ms()
+    if clock_ok == nil then
+        local ok, v = pcall(systemtime_ms)
+        clock_ok = ok and type(v) == 'number'
+                   and math.abs(v - os.time() * 1000) < 2000
+    end
+    if clock_ok then return systemtime_ms() end
+    return os.time() * 1000
+end
 
 -- Duplicate suppression. Ashita can hand the same packet to an addon twice
 -- across chunk boundaries, which would double every number. The comparison is
@@ -123,13 +180,16 @@ end
 local ability_names = {}
 local spell_names   = {}
 
+--- The client's ability table: weaponskills from 0 (1 is Combo), job and pet
+--- abilities from E.ABILITY_ID_OFFSET. Its unused slots are named '.' (63,
+--- 205, ...), which is no name, so they miss.
 local function ability_name(id)
     local n = ability_names[id]
     if n then return n end
     local rm = AshitaCore:GetResourceManager()
     if not rm then return nil end
     local a = rm:GetAbilityById(id)
-    if a and a.Name and a.Name[1] and a.Name[1] ~= '' then
+    if a and a.Name and a.Name[1] and a.Name[1] ~= '' and a.Name[1] ~= '.' then
         n = a.Name[1]
         ability_names[id] = n
         return n
@@ -151,6 +211,31 @@ local function spell_name(id)
     return nil
 end
 
+local mob_skill_names = {}
+
+--- A monster TP move's name, from the client's own table of them, which
+--- Ashita loads as the 'monsters.abilities' strings. That table starts at
+--- move 256, so it is indexed by the id less E.MOB_SKILL_ID_OFFSET. Covers
+--- every move a pet can use on category 11: a jug pet's Ready move, a charmed
+--- monster's TP move, an automaton's weaponskill.
+---
+--- The string may carry the dialog file's trailing NULs, which are cut off.
+--- Ashita loads this table on a thread after the addon may already be
+--- running, so a miss is not kept and is asked again next time.
+local function mob_skill_name(id)
+    local n = mob_skill_names[id]
+    if n then return n end
+    if id < E.MOB_SKILL_ID_OFFSET then return nil end
+    local rm = AshitaCore:GetResourceManager()
+    if not rm then return nil end
+    local s = rm:GetString('monsters.abilities', id - E.MOB_SKILL_ID_OFFSET)
+    if type(s) ~= 'string' then return nil end
+    s = (string.gsub(s, '%z+$', ''))
+    if s == '' then return nil end
+    mob_skill_names[id] = s
+    return s
+end
+
 local function melee_name(animation)
     if animation == E.Animation.MELEE_OFFHAND then return 'Offhand Attack' end
     if animation == E.Animation.MELEE_KICK
@@ -168,11 +253,12 @@ local function action_name(category, param, first_result)
         return 'Ranged Attack'
     elseif category == E.Category.WEAPONSKILL then
         -- Category 3 also carries a handful of job abilities (Mug, Steal,
-        -- Shield Bash, the Jumps...). Weaponskill table first, then abilities --
+        -- Shield Bash, the Jumps...). Weaponskills first, then abilities --
         -- which only reaches an ability whose id no weaponskill has. The ones
         -- that share an id never get here as category 3 with Horizon on:
         -- record() has already turned them into abilities.
-        local n = WS_NAMES[param]
+        local n = nil
+        if param < E.ABILITY_ID_OFFSET then n = ability_name(param) end
         if n then return n end
         n = ability_name(param + E.ABILITY_ID_OFFSET)
         if n then return n end
@@ -182,10 +268,19 @@ local function action_name(category, param, first_result)
     elseif category == E.Category.ABILITY then
         local n = ability_name(param + E.ABILITY_ID_OFFSET)
         if n then return n end
+    elseif category == E.Category.PET_ABILITY then
+        -- A blood pact, a ward, a wyvern's breath, a pet command: its id is
+        -- the server's ability id, as a job ability's is on category 6 (598
+        -- is Predator Claws), so it takes the same offset into the client's
+        -- table (1110).
+        local n = ability_name(param + E.ABILITY_ID_OFFSET)
+        if n then return n end
+    elseif category == E.Category.MOB_TP then
+        local n = mob_skill_name(param)
+        if n then return n end
     end
-    -- Monster TP moves and pet abilities land here. Ashita's resource manager
-    -- has no lookup for them and the name tables are ~300KB, so the event
-    -- carries the id and leaves naming to whatever reads it.
+    -- Only an id the client has no name for lands here: the event still
+    -- carries the id, so nothing is lost but the name.
     return '#' .. tostring(param)
 end
 
@@ -240,11 +335,8 @@ end
 --- fields that are the action's are set once, and each line sets the rest.
 local heal_row = {}
 
-local function record_heal(act, actor, actor_kind, owner, pet_name, heal_name, via, now)
+local function record_heal(act, actor, actor_kind, owner, pet_name, via, now)
     local name = action_name(act.category, act.param, nil)
-    -- Pet abilities have no resource lookup and come back as '#id'; name
-    -- those from the same table that identified them.
-    if string.sub(name, 1, 1) == '#' then name = heal_name end
 
     S.use = S.use + 1
 
@@ -289,9 +381,8 @@ end
 --- is one cast.
 local enfeeble_row = {}
 
-local function record_enfeeble(act, category, actor, actor_kind, owner, pet_name, list_name, via, now)
+local function record_enfeeble(act, category, actor, actor_kind, owner, pet_name, via, now)
     local name = action_name(category, act.param, nil)
-    if string.sub(name, 1, 1) == '#' then name = list_name end
 
     local f = enfeeble_row
     f.t         = now
@@ -399,7 +490,7 @@ local function record(act, actor, actor_kind, pet_owner, now)
     -- says, and healing never counts as damage.
     local heal_name, via = E.healing(act.category, act.param)
     if heal_name then
-        record_heal(act, actor, actor_kind, owner, pet_name, heal_name, via, now)
+        record_heal(act, actor, actor_kind, owner, pet_name, via, now)
         return
     end
 
@@ -407,9 +498,8 @@ local function record(act, actor, actor_kind, pet_owner, now)
     -- either (see the ENFEEBLES block in vx_enums.lua): a Sleep is an enfeeble
     -- whether it landed or was resisted. Asked of `category`, so a job ability
     -- sent as a weaponskill (Tomahawk, Angon, Shadowbind) is asked as one.
-    local enfeeble_name = E.enfeeble(category, act.param)
-    if enfeeble_name then
-        record_enfeeble(act, category, actor, actor_kind, owner, pet_name, enfeeble_name, kind, now)
+    if E.enfeeble(category, act.param) then
+        record_enfeeble(act, category, actor, actor_kind, owner, pet_name, kind, now)
         return
     end
 
@@ -485,12 +575,9 @@ local function record(act, actor, actor_kind, pet_owner, now)
             if is_damage or is_attempt or is_support then
                 -- Resolved on the first row we actually emit, not the first row
                 -- we see, so an action whose every result was dropped costs no
-                -- resource lookup. A pet's support is named from the list.
+                -- resource lookup.
                 if not name_resolved then
                     name_resolved = action_name(category, act.param, res)
-                    if is_support and string.sub(name_resolved, 1, 1) == '#' then
-                        name_resolved = E.support_name(category, act.param) or name_resolved
-                    end
                 end
 
                 local dmg = 0
@@ -743,16 +830,16 @@ end
 
 -- ---------------------------------------------------------------- events
 
---- Open this load's file, once the character is known, and see that its first
---- line is the meta line. The load event and packet_in's lazy open both come
---- through here.
+--- Open the current file, once the character is known, and see that its first
+--- line is the meta line. The load event, packet_in's lazy open and
+--- `/vibexi restart` all come through here.
 ---
 --- ONE META LINE PER FILE, not one per open: a reopen after a failed write
 --- appends to the same file, which already has its line. A meta line that
 --- fails to write closes the handle like any other, so the next open tries it
 --- again before any event can go in ahead of it. Its `t` is when the addon
---- loaded, not when the file opened -- loaded at character select, the file
---- opens only on the first packet after login.
+--- loaded (or the log rolled), not when the file opened -- loaded at character
+--- select, the file opens only on the first packet after login.
 local function open_file()
     S.owner = Entity.me() or S.owner
     if not S.owner or not Emit.open(S.owner) then return end
@@ -762,7 +849,7 @@ local function open_file()
 end
 
 ashita.events.register('load', 'vibexi_load', function()
-    S.loaded_at = os.time()
+    S.loaded_at = now_ms()
     -- Only once the character is known: the file is named for them, and named
     -- once per load. Loaded from the character select screen, the first packet
     -- after login opens it instead (see packet_in).
@@ -774,6 +861,65 @@ end)
 
 ashita.events.register('unload', 'vibexi_unload', function()
     Emit.close()
+end)
+
+-- ---------------------------------------------------------------- commands
+
+--- Chat-log feedback. Local only: print writes to this client's chat log and
+--- sends nothing to the server.
+local function say(msg)
+    print('[VibeXI] ' .. msg)
+end
+
+--- The last part of a backslash path, for a chat line that fits.
+local function file_name(path)
+    return string.match(path or '', '[^\\]+$') or path
+end
+
+--- `/vibexi restart`: close the current file and start a new one. The new file
+--- is a whole file in its own right -- its own meta line, and a job line for
+--- every party member again on the next action -- so it reads the same as one
+--- started by loading the addon.
+local function new_log()
+    local old = Emit.path
+    Emit.rotate()
+    Entity.forget_jobs()
+    S.loaded_at    = now_ms()
+    S.meta_written = false
+    open_file()
+    Emit.flush()
+
+    if Emit.is_open() then
+        say('New log: ' .. file_name(Emit.path)
+            .. (old and (' (closed ' .. file_name(old) .. ')') or ''))
+    elseif not S.owner then
+        -- At character select: packet_in opens it once the character is known.
+        say('New log starts when you log in.')
+    else
+        say('Could not open a new log file.')
+    end
+end
+
+local function on_command(e)
+    local words = {}
+    for w in string.gmatch(string.lower(e.command or ''), '%S+') do
+        words[#words + 1] = w
+    end
+    if words[1] ~= '/vibexi' then return end
+
+    -- Ours: keep the client from handling it as an unknown command.
+    e.blocked = true
+
+    if words[2] == 'restart' then
+        new_log()
+    else
+        say('Commands: /vibexi restart -- close the current log and start a new one.')
+    end
+end
+
+ashita.events.register('command', 'vibexi_command', function(e)
+    -- Runs on the game's thread like packet_in, so it must never throw.
+    pcall(on_command, e)
 end)
 
 --- Everything packet_in does, as a named function so the callback can pcall it
@@ -824,11 +970,13 @@ local function on_packet_in(p)
         return
     end
 
-    local now = os.time()
+    -- Milliseconds, for every line this packet writes. The party roster's TTL
+    -- is counted in seconds, so it is handed the second this falls in.
+    local now = now_ms()
 
     -- Lazily (re)open: the character is not known at load time when the
     -- addon is loaded from the character select screen, and a failed write
-    -- drops the handle. Either way it is this load's one file.
+    -- drops the handle. Either way it is the current file, not a new one.
     if not Emit.is_open() then
         open_file()
         if not Emit.is_open() then return end
@@ -836,7 +984,7 @@ local function on_packet_in(p)
 
     if Entity.is_zoning() then return end
 
-    local job_changes = Entity.refresh_party(now)
+    local job_changes = Entity.refresh_party(idiv(now, 1000))
     if job_changes then record_jobs(job_changes, now) end
 
     if death_msg then

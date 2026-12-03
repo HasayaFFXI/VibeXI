@@ -39,7 +39,6 @@ require('vx_bitreader')
 require('vx_action')
 require('vx_entity')
 require('vx_emit')
-require('vx_ws_names')
 require('vx_support_ids')
 require('vx_enfeeble_ids')
 
@@ -56,6 +55,13 @@ ashita.events.register
 event:packet_in
 event:load
 event:unload
+
+# The text of a command typed in this client, for `/vibexi restart`. Read-only
+# except for `e.blocked`, which stops the CLIENT handling our own command; it
+# cannot send anything. The reply goes out through Lua's print, which Ashita
+# writes to this client's chat log only. (print is a bare global the checker
+# does not extract, so it has no token here.)
+event:command
 
 
 # --- filesystem --------------------------------------------------------------
@@ -130,6 +136,13 @@ AshitaCore:GetResourceManager
 :GetAbilityById
 :GetSpellById
 
+# A monster TP move's name: the client's 'monsters.abilities' string table.
+# Reads a string Ashita already loaded from the game's DATs; it cannot send
+# anything. (IConfigurationManager also has a GetString, which reads an .ini
+# value -- equally local, and not reachable: there is no GetConfigurationManager
+# above.)
+:GetString
+
 
 # --- bare globals ------------------------------------------------------------
 GetEntity()
@@ -137,10 +150,15 @@ GetPlayerEntity()
 
 
 # --- Lua stdlib --------------------------------------------------------------
-# Timestamps. os.time is 1-second resolution and that is deliberate: it lets
-# us skip LuaSocket entirely.
+# Timestamps. os.time is whole seconds: the fallback clock, and the second
+# vx_entity's miss cache is keyed on. os.date names the output file.
 os.time
 os.date
+
+# The millisecond `t` on every line. Ashita's binding of Win32 GetSystemTime:
+# it returns the current UTC date and time as a table and does nothing else,
+# so it gives the millisecond without LuaSocket.
+ashita.time.get_systemtime
 
 # Reads %LOCALAPPDATA% to locate the output directory, and whichever %NAME% the
 # EventDir line of vibexi.ini is written with. Reads an environment variable

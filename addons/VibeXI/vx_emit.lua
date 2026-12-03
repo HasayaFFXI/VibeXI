@@ -8,8 +8,9 @@
 --
 --   %LOCALAPPDATA%\VibeXI\events\<Character>-<YYYYMMDDHHMMSS>.jsonl
 --
---   One file per load of the addon: the stamp is the local date and time the
---   file was named.
+--   One file per load of the addon, plus one per `/vibexi restart`: the stamp is
+--   the local date and time the file was named. A name already on disk -- two
+--   rolls inside one second -- gets -2, -3 ... before the extension.
 --
 --   The folder is the EventDir setting in vibexi.ini, and what follows is why
 --   its default is what it is -- and so what to weigh before pointing it
@@ -45,7 +46,7 @@ M.path      = nil
 M.stats     = { written = 0, failed = 0, opened = 0 }
 local handle = nil
 local open_failed_for = nil    -- path we already failed on; stop retrying it
-local session_path = nil       -- this load's file, named once; a reopen appends to it
+local session_path = nil       -- the current file, named once; a reopen appends to it
 
 -- ---------------------------------------------------------------- JSON
 
@@ -88,10 +89,12 @@ local function esc(s)
     return table.concat(out)
 end
 
---- Integers only; the game deals in whole damage and whole seconds, and every
---- number written here already is one -- bit-reader fields, counters, os.time.
+--- Integers only; the game deals in whole damage, and every number written
+--- here already is one -- bit-reader fields, counters, Unix milliseconds.
 --- So no conversion is done: `..` writes an integer-valued number exactly as
---- %d would (up to 1e14, far past any of them), without a format call.
+--- %d would up to 1e14, without a format call. Unix milliseconds are about
+--- 1.8e12, well inside that; microseconds (1.8e15) would NOT be, and would
+--- come out rounded in exponent form.
 local function num(n)
     return n or 0
 end
@@ -186,7 +189,7 @@ end
 --- Encode the meta line: which build of the addon wrote this file, and when
 --- that build loaded.
 ---
---- THE FILE'S FIRST LINE, written once per load ahead of everything else, so
+--- THE FILE'S FIRST LINE, written once per file ahead of everything else, so
 --- a reader can check `version` before it reads a single event and refuse, or
 --- warn about, a file from a build older than the one it was written for.
 function M.encode_meta(e)
@@ -330,10 +333,23 @@ local function ensure_dir()
     return dir
 end
 
+--- A file name not already on disk. The stamp is whole seconds, so a roll in the
+--- same second as the file it replaces would otherwise append to that file.
+local function fresh_path(dir, character)
+    local base = dir .. '\\' .. (character or 'Unknown') .. '-' .. os.date('%Y%m%d%H%M%S')
+    local path = base .. '.jsonl'
+    local n = 1
+    while ashita.fs.exists(path) and n < 100 do
+        n = n + 1
+        path = base .. '-' .. n .. '.jsonl'
+    end
+    return path
+end
+
 --- Open (or reopen) the output file for the given character. The file is named
---- on the first call after the addon loads and that name is kept until it
---- unloads: append mode, so a reopen after a failed write never truncates the
---- session, and never starts a second file for it either.
+--- on the first call after the addon loads, or after M.rotate, and that name is
+--- kept until the next of either: append mode, so a reopen after a failed write
+--- never truncates the session, and never starts a second file for it either.
 function M.open(character)
     M.close()
 
@@ -345,8 +361,7 @@ function M.open(character)
     local dir = ensure_dir()
     if not dir then return false end
 
-    session_path = session_path or
-        (dir .. '\\' .. (character or 'Unknown') .. '-' .. os.date('%Y%m%d%H%M%S') .. '.jsonl')
+    session_path = session_path or fresh_path(dir, character)
     local path = session_path
 
     local f = io.open(path, 'a')
@@ -439,6 +454,16 @@ end
 
 function M.is_open()
     return handle ~= nil
+end
+
+--- Close the current file and forget its name, so the next M.open starts a new
+--- one. The closed file is left exactly as it was. Also clears a refused open:
+--- a new name is a new chance. Never throws.
+function M.rotate()
+    M.close()
+    session_path = nil
+    open_failed_for = nil
+    M.path = nil
 end
 
 return M
